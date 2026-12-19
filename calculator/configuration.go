@@ -54,6 +54,7 @@ type Configuration struct {
 	MySQLVersions   MySQLVersions `json:"mysqlversions"`
 	ProviderCostPct float64       `json:"providercostpct"`
 	MySQLDedicated  bool          `json:"mysqldedicated"`
+	PBS             string        `json:"pbs"`
 }
 
 type ConfigurationRequest struct {
@@ -65,6 +66,7 @@ type ConfigurationRequest struct {
 	MySQLVersion    Version   `json:"mysqlversion"`
 	ProviderCostPct float64   `json:"providercostpct"`
 	MySQLDedicated  bool      `json:"mysqldedicated"`
+	PBS             string    `json:"pbs"`
 }
 
 type Dimension struct {
@@ -79,6 +81,8 @@ type Dimension struct {
 	MySQLMemory float64 `json:"mysqlMemory"`
 	ProxyMemory float64 `json:"proxyMemory"`
 	PMMMemory   float64 `json:"pmmMemory"`
+	PBSMemory   float64 `json:"pbsMemory"`
+	PBSCPU      int     `json:"pbsCpu"`
 }
 
 type LoadType struct {
@@ -161,18 +165,18 @@ func (conf *Configuration) Init() {
 	conf.DBType = []string{DBTypeGroupReplication, DBTypePXC, DBTypeAsync}
 	conf.Output = []string{ResultOutputFormatHuman, ResultOutputFormatJSON}
 	conf.Dimension = []Dimension{
-		{1, "XSmall", 1000, "2GB", 2147483648, 600, 200, 100, 1825361100, 214748364, 107374182},
-		{2, "Small", 2500, "4GB", 4294967296, 2000, 350, 150, 3758096384, 429496729, 107374182},
-		{3, "Medium", 4500, "8GB", 8589934592, 3800, 500, 200, 7516192768, 751619276, 322122547},
-		{4, "Large", 6500, "16GB", 17179869184, 5500, 700, 300, 15032385536, 1610612736, 536870912},
-		{5, "2XLarge", 8500, "32GB", 34359738368, 7400, 800, 300, 32212254720, 1610612736, 536870912},
-		{6, "4XLarge", 16000, "64GB", 68719476736, 14000, 1500, 500, 66571993088, 1610612736, 536870912},
-		{7, "8XLarge", 32000, "128GB", 137438953472, 29000, 2000, 1000, 135291469824, 1610612736, 536870912},
-		{8, "12XLarge", 48000, "192GB", 206158430208, 45000, 2000, 1000, 204010946560, 1610612736, 536870912},
-		{9, "16XLarge", 64000, "256GB", 274877906944, 60000, 3000, 1000, 271656681472, 2147483648, 1073741824},
-		{10, "24XLarge", 96000, "384GB", 412316860416, 90000, 4000, 2000, 408021893120, 2684354560, 1610612736},
-		{DimensionOpen, "Open request by resources", 0, "0GB", 0, 0, 0, 0, 0, 0, 0},
-		{ConnectionDimension, "Open request by Connection", 0, "0GB", 0, 0, 0, 0, 0, 0, 0},
+		{1, "XSmall", 1500, "2.5GB", 2684354560, 1000, 200, 100, 2147483650, 214748364, 107374182, 214748364, 200},
+		{2, "Small", 3000, "4.5GB", 4831838208, 2150, 350, 150, 3865470568, 429496729, 107374182, 429496729, 350},
+		{3, "Medium", 5000, "9GB", 9663676416, 3800, 500, 200, 7838315317, 751619276, 322122547, 751619276, 500},
+		{4, "Large", 7500, "18GB", 19327352832, 5800, 700, 300, 15569256448, 1610612736, 536870912, 1610612736, 700},
+		{5, "2XLarge", 10000, "34GB", 36507222016, 8100, 800, 300, 32749125632, 1610612736, 536870912, 1610612736, 800},
+		{6, "4XLarge", 18000, "66GB", 70866960384, 14500, 1500, 500, 67108864000, 1610612736, 536870912, 1610612736, 1500},
+		{7, "8XLarge", 35000, "130GB", 139586437120, 30000, 2000, 1000, 135828340736, 1610612736, 536870912, 1610612736, 2000},
+		{8, "12XLarge", 50000, "196GB", 210453397504, 45000, 2000, 1000, 206695301120, 1610612736, 536870912, 1610612736, 2000},
+		{9, "16XLarge", 68000, "260GB", 279172874240, 61000, 3000, 1000, 273804165120, 2147483648, 1073741824, 2147483648, 3000},
+		{10, "24XLarge", 100000, "388GB", 416610676736, 90000, 4000, 2000, 409631354880, 2684354560, 1610612736, 2684354560, 4000},
+		{DimensionOpen, "Open request by resources", 0, "0GB", 0, 0, 0, 0, 0, 0, 0, 0, 0},
+		{ConnectionDimension, "Open request by Connection", 0, "0GB", 0, 0, 0, 0, 0, 0, 0, 0, 0},
 	}
 
 	conf.LoadType = []LoadType{
@@ -324,6 +328,17 @@ func (family *Family) Init(DBTypeRequest string) map[string]Family {
 		}},
 	}
 
+	binlogServerGroups := map[string]ParameterGroup{
+		"readinessProbe": {"readinessProbe", map[string]Parameter{"timeoutSeconds": {"timeoutSeconds", "", "readinessProbe", "5", "5", 5, 30, MySQLVersions{}}}},
+		"livenessProbe":  {"livenessProbe", map[string]Parameter{"timeoutSeconds": {"timeoutSeconds", "", "readinessProbe", "5", "5", 5, 60, MySQLVersions{}}}},
+		"resources": {"resources", map[string]Parameter{
+			"request_memory": {"memory", "request", "resources", "1", "1", 1, 2, MySQLVersions{}},
+			"request_cpu":    {"cpu", "request", "resources", "1000", "1000", 1000, 2000, MySQLVersions{}},
+			"limit_memory":   {"memory", "limit", "resources", "1", "1", 1, 2, MySQLVersions{}},
+			"limit_cpu":      {"cpu", "limit", "resources", "1000", "1000", 1000, 2000, MySQLVersions{}},
+		}},
+	}
+
 	mysqlGroups["configuration_connection"] = ParameterGroup{"connections", connectionGroup}
 	mysqlGroups["configuration_server"] = ParameterGroup{"server", serverGroup}
 	mysqlGroups["configuration_innodb"] = ParameterGroup{"innodb", innodbGroup}
@@ -342,9 +357,10 @@ func (family *Family) Init(DBTypeRequest string) map[string]Family {
 	}
 
 	return map[string]Family{
-		FamilyTypeMySQL:   {"mysql", mysqlGroups},
-		FamilyTypeProxy:   {"haproxy", haproxyGroups},
-		FamilyTypeMonitor: {"pmm", pmmGroups},
+		FamilyTypeMySQL:        {"mysql", mysqlGroups},
+		FamilyTypeProxy:        {"haproxy", haproxyGroups},
+		FamilyTypeMonitor:      {"pmm", pmmGroups},
+		FamilyTypeBinlogServer: {"binlogserver", binlogServerGroups},
 	}
 }
 
@@ -470,29 +486,54 @@ func (conf *Configuration) CalculateOpenDimension(dimension Dimension) Dimension
 	if dimension.Cpu > 0 && dimension.MemoryBytes > 0 {
 		calcDimension := conf.getDimensionForFreeCalculation(dimension)
 
-		// Calculate ratios
-		if conf.MySQLDedicated {
-			dimension.MySQLMemory = dimension.MemoryBytes * 1
-			dimension.MySQLCPU = int(float64(dimension.Cpu) * 1)
-
-			return dimension
-
-		}
-		ratioMysqlCpu := float64(calcDimension.MySQLCPU) / float64(calcDimension.Cpu)
 		ratioProxyCpu := float64(calcDimension.ProxyCPU) / float64(calcDimension.Cpu)
 		ratioPmmCpu := float64(calcDimension.PMMCPU) / float64(calcDimension.Cpu)
+		ratioPbsCpu := float64(calcDimension.PBSCPU) / float64(calcDimension.Cpu)
 
-		ratioMysqlMem := calcDimension.MySQLMemory / calcDimension.MemoryBytes
 		ratioProxyMem := calcDimension.ProxyMemory / calcDimension.MemoryBytes
 		ratioPmmMem := calcDimension.PMMMemory / calcDimension.MemoryBytes
+		ratioPbsMem := calcDimension.PBSMemory / calcDimension.MemoryBytes
 
-		dimension.MySQLCPU = int(float64(dimension.Cpu) * ratioMysqlCpu)
-		dimension.ProxyCPU = int(float64(dimension.Cpu) * ratioProxyCpu)
-		dimension.PMMCPU = int(float64(dimension.Cpu) * ratioPmmCpu)
+		if conf.MySQLDedicated {
+			// MySQL gets 100% of the provided resources.
+			// HAProxy and PMM are additive on top, using ratios from the reference dimension.
+			// PBS is also set here via ratio, but when pbs != "off" it will be overridden
+			// by getBinlogServerResources() which derives PBS resources from MySQL settings
+			// (load type, connections, storage backend) rather than a fixed ratio.
+			dimension.MySQLCPU = dimension.Cpu
+			dimension.MySQLMemory = dimension.MemoryBytes
 
-		dimension.MySQLMemory = dimension.MemoryBytes * ratioMysqlMem
-		dimension.ProxyMemory = dimension.MemoryBytes * ratioProxyMem
-		dimension.PMMMemory = dimension.MemoryBytes * ratioPmmMem
+			dimension.ProxyCPU = int(float64(dimension.Cpu) * ratioProxyCpu)
+			dimension.PMMCPU = int(float64(dimension.Cpu) * ratioPmmCpu)
+			dimension.PBSCPU = int(float64(dimension.Cpu) * ratioPbsCpu)
+
+			dimension.ProxyMemory = dimension.MemoryBytes * ratioProxyMem
+			dimension.PMMMemory = dimension.MemoryBytes * ratioPmmMem
+			dimension.PBSMemory = dimension.MemoryBytes * ratioPbsMem
+		} else {
+			// Shared ceiling: all components carved from the provided total.
+			// When PBS is off its share is folded into MySQL so the total is fully consumed.
+			ratioMysqlCpu := float64(calcDimension.MySQLCPU) / float64(calcDimension.Cpu)
+			ratioMysqlMem := calcDimension.MySQLMemory / calcDimension.MemoryBytes
+			if conf.PBS == PBSOff {
+				ratioMysqlCpu += ratioPbsCpu
+				ratioMysqlMem += ratioPbsMem
+			}
+
+			dimension.MySQLCPU = int(float64(dimension.Cpu) * ratioMysqlCpu)
+			dimension.ProxyCPU = int(float64(dimension.Cpu) * ratioProxyCpu)
+			dimension.PMMCPU = int(float64(dimension.Cpu) * ratioPmmCpu)
+			if conf.PBS != PBSOff {
+				dimension.PBSCPU = int(float64(dimension.Cpu) * ratioPbsCpu)
+			}
+
+			dimension.MySQLMemory = dimension.MemoryBytes * ratioMysqlMem
+			dimension.ProxyMemory = dimension.MemoryBytes * ratioProxyMem
+			dimension.PMMMemory = dimension.MemoryBytes * ratioPmmMem
+			if conf.PBS != PBSOff {
+				dimension.PBSMemory = dimension.MemoryBytes * ratioPbsMem
+			}
+		}
 	}
 
 	return dimension

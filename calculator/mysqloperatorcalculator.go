@@ -109,10 +109,8 @@ func (moc *MySQLOperatorCalculator) GetCalculate() (error, ResponseMessage, map[
 		message.Type = ConnectionRecalculated
 	}
 
-	// If we are in MySQL dedicated instance then remove proxy and monitor
-	if moc.IncomingRequest.MySQLDedicated {
-		delete(Families, FamilyTypeProxy)
-		delete(Families, FamilyTypeMonitor)
+	if moc.IncomingRequest.PBS == PBSOff {
+		delete(Families, FamilyTypeBinlogServer)
 	}
 
 	return calcErr, message, Families
@@ -206,6 +204,10 @@ func (moc *MySQLOperatorCalculator) GetHumanOutput(message ResponseMessage, requ
 		mon := family.ParseGroupsHuman()
 		b.Write(mon.Bytes())
 	}
+	if family, ok := families[FamilyTypeBinlogServer]; ok {
+		pbs := family.ParseGroupsHuman()
+		b.Write(pbs.Bytes())
+	}
 
 	return b, nil
 }
@@ -259,7 +261,7 @@ func exitWithCode(errorCode int) {
 
 // GetFamily retrieves the Family object corresponding to the given family name or returns an error if the name is invalid.
 func (moc *MySQLOperatorCalculator) GetFamily(familyname string) (Family, error) {
-	if familyname == FamilyTypeMySQL || familyname == FamilyTypeProxy || familyname == FamilyTypeMonitor {
+	if familyname == FamilyTypeMySQL || familyname == FamilyTypeProxy || familyname == FamilyTypeMonitor || familyname == FamilyTypeBinlogServer {
 		return moc.configurator.families[familyname], nil
 	}
 	return Family{}, errors.New("ERROR: Invalid Family name")

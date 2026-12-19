@@ -34,7 +34,13 @@ func testGetconfiguration(moc calculator.MySQLOperatorCalculator) {
 	var err error
 
 	myRequest.LoadType = calculator.LoadType{ID: calculator.LoadTypeSomeWrites}
+	myRequest.DBType = calculator.DBTypeGroupReplication
+	myRequest.Output = calculator.ResultOutputFormatJSON
+	myRequest.Connections = 3000
+	myRequest.MySQLVersion = calculator.Version{Major: 8, Minor: 4, Patch: 8}
+	myRequest.ProviderCostPct = 0.12
 	myRequest.MySQLDedicated = true
+	myRequest.PBS = calculator.PBSS3
 
 	myRequest.Dimension = calculator.Dimension{ID: calculator.DimensionOpen, Cpu: 4000, Memory: "2.5G"}
 
@@ -42,12 +48,6 @@ func testGetconfiguration(moc calculator.MySQLOperatorCalculator) {
 	if err != nil {
 		log.Fatalf("Memory conversion error: %v\n", err)
 	}
-
-	myRequest.DBType = calculator.DBTypeGroupReplication
-	myRequest.Output = calculator.ResultOutputFormatJSON
-	myRequest.Connections = 3000
-	myRequest.MySQLVersion = calculator.Version{Major: 8, Minor: 4, Patch: 8}
-	myRequest.ProviderCostPct = 0.12
 
 	conf.Init()
 	moc.Init(myRequest, conf)
@@ -87,6 +87,12 @@ func testGetconfiguration(moc calculator.MySQLOperatorCalculator) {
 			printFamilyGroup(monitorFamily, calculator.GroupNameResources, "  ", "monitor resources")
 		} else {
 			log.Printf("Error retrieving Monitor family: %v\n", err)
+		}
+
+		if pbsFamily, err := moc.GetFamily(calculator.FamilyTypeBinlogServer); err == nil {
+			printFamilyGroup(pbsFamily, calculator.GroupNameResources, "  ", "binlogserver resources")
+		} else {
+			log.Printf("Error retrieving Binlog Server family: %v\n", err)
 		}
 
 		//----------------------------------------------------------
