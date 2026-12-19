@@ -14,10 +14,10 @@ func TestGetDimensionByID_Valid(t *testing.T) {
 		id      int
 		wantCPU int
 	}{
-		{1, 1000},  // XSmall
-		{2, 2500},  // Small
-		{3, 4500},  // Medium
-		{10, 96000}, // 24XLarge
+		{1, 1500},   // XSmall
+		{2, 3000},   // Small
+		{3, 5000},   // Medium
+		{10, 100000}, // 24XLarge
 	}
 	for _, tc := range cases {
 		dim := conf.GetDimensionByID(tc.id)
