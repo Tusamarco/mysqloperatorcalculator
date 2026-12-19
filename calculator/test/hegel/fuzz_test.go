@@ -48,11 +48,11 @@ func FuzzCalculateReturnBytes(f *testing.F) {
 // CPU ≥ 50 millicores and RAM ≥ 64 MB.
 func FuzzGetBinlogServerResources(f *testing.F) {
 	type seed struct {
-		loadID     int
-		conns      int
-		mysqlCPU   float64
-		mysqlRAM   float64
-		isS3       bool
+		loadID   int
+		conns    int
+		mysqlCPU float64
+		mysqlRAM float64
+		isS3     bool
 	}
 	seeds := []seed{
 		{1, 100, 1000, 2147483648, false},
