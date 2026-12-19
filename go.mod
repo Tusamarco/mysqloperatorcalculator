@@ -9,5 +9,5 @@ require (
 	github.com/hashicorp/go-version v1.6.0 // indirect
 	github.com/inhies/go-bytesize v0.0.0-20220417184213-4913239db9cf // indirect
 	golang.org/x/sys v0.13.0 // indirect
+	pgregory.net/rapid v0.6.1 // indirect
 )
-

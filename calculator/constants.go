@@ -43,7 +43,10 @@ const (
 	// ---------------------------------------------------------------------------
 
 	// DimensionOpen (999): user provides explicit CPU millicores and memory in the
-	// request; the calculator distributes them across MySQL, proxy, and monitoring.
+	// request; the calculator distributes them across MySQL, HAProxy, PMM monitoring,
+	// and optionally the Percona Binlog Server (PBS) when pbs != "off".
+	// When mysqldedicated=true, MySQL receives 100% of the provided resources and all
+	// other components (HAProxy, PMM, PBS) are calculated as additive overhead on top.
 	DimensionOpen = 999
 
 	// ConnectionDimension (998): connection-driven auto-sizing. The calculator picks
@@ -54,9 +57,14 @@ const (
 	// Family and group name keys — used to address sections of the response map.
 	// ---------------------------------------------------------------------------
 
-	FamilyTypeMySQL   = "mysql"   // MySQL container configuration family
-	FamilyTypeProxy   = "proxy"   // HAProxy sidecar configuration family
-	FamilyTypeMonitor = "monitor" // PMM monitoring sidecar configuration family
+	FamilyTypeMySQL        = "mysql"        // MySQL container configuration family
+	FamilyTypeProxy        = "proxy"        // HAProxy sidecar configuration family
+	FamilyTypeMonitor      = "monitor"      // PMM monitoring sidecar configuration family
+	FamilyTypeBinlogServer = "binlogserver" // Percona Binlog Server
+
+	PBSOff = "off" // Binlog server disabled
+	PBSOn  = "on"  // Binlog server enabled with local filesystem storage
+	PBSS3  = "s3"  // Binlog server enabled with S3-compatible object storage
 
 	GroupNameMySQLd    = "mysqld"        // MySQL daemon parameters (my.cnf variables)
 	GroupNameProbes    = "probes"        // Kubernetes liveness / readiness probe timings

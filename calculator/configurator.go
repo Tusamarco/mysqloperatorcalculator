@@ -21,14 +21,14 @@ type Configurator struct {
 
 // references structure keeps information needed while calculating parameters
 type references struct {
-	memory              float64 // total memory available
-	cpus                int     // total cpus
-	gcache              int64   // assigned gcache dimension
-	gcacheFootprint     int64   // expected file footprint in memory
-	gcacheLoad          float64 // gcache load adj factor base on type of load
-	memoryLeftover      int64   // memory free after all calculation
-	innoDBRedoLogDim    int64   // total redolog dimension
-	innoDBBPSize        int64   // Calculated BP to apply
+	memory           float64 // total memory available
+	cpus             int     // total cpus
+	gcache           int64   // assigned gcache dimension
+	gcacheFootprint  int64   // expected file footprint in memory
+	gcacheLoad       float64 // gcache load adj factor base on type of load
+	memoryLeftover   int64   // memory free after all calculation
+	innoDBRedoLogDim int64   // total redolog dimension
+	innoDBBPSize     int64   // Calculated BP to apply
 	//loadAdjustment     float32 // load adjustment indicator based on CPU weight against connections
 	loadAdjustmentMax   float64 // Upper limit given optimal condition between CPU resources and connections using as minimal connections=MinConnectionNumber
 	loadFactor          float32 // Load factor for calculation based on loadAdjustment
@@ -45,6 +45,8 @@ type references struct {
 	memoryMySQL         float64 // memory assigned to MySQL
 	memoryProxy         float64 // memory assigned to proxy
 	memoryPMM           float64 // memory assigned to pmm
+	cpusBinlogServer    float64 // cpu assigned to binlog server
+	memoryBinlogServer  float64 // memory assigned to binlog server
 	gcsCache            int64   // assigned GR GCScache dimension
 	gcsCacheFootprint   int64   // GR GCScache expected file footprint in memory
 	gcsCacheLoad        float64 // // TODO make it dynamic as for PXC GCSCache. GR GCScache load adj factor base on memory available
@@ -102,13 +104,24 @@ func (c *Configurator) Init(r ConfigurationRequest, fam map[string]Family, conf 
 		loadID:       load.ID,
 		dimension:    dim.ID,
 		connections:  connections,
-		cpusPMM:      float64(dim.PMMCPU),
-		cpusProxy:    float64(dim.ProxyCPU),
-		cpusMySQL:    float64(dim.MySQLCPU),
-		memoryMySQL:  dim.MySQLMemory,
-		memoryProxy:  dim.ProxyMemory,
-		memoryPMM:    dim.PMMMemory,
+		cpusPMM:            float64(dim.PMMCPU),
+		cpusProxy:          float64(dim.ProxyCPU),
+		cpusMySQL:          float64(dim.MySQLCPU),
+		cpusBinlogServer:   float64(dim.PBSCPU),
+		memoryMySQL:        dim.MySQLMemory,
+		memoryProxy:        dim.ProxyMemory,
+		memoryPMM:          dim.PMMMemory,
+		memoryBinlogServer: dim.PBSMemory,
 		gcsCacheLoad: 1,
+	}
+
+	// When PBS is off and MySQL is not dedicated, the PBS slice of the dimension is
+	// unused — fold it back into MySQL so no resources are left on the table.
+	if !r.MySQLDedicated && r.PBS == PBSOff {
+		c.reference.cpusMySQL += c.reference.cpusBinlogServer
+		c.reference.memoryMySQL += c.reference.memoryBinlogServer
+		c.reference.cpusBinlogServer = 0
+		c.reference.memoryBinlogServer = 0
 	}
 
 	loadConnectionFactor, responseMessage, done := c.calculateLoadConnectionFactor(dim, message)
@@ -196,10 +209,13 @@ func (c *Configurator) ProcessRequest() map[string]Family {
 		c.getInnoDBBufferPool(true)
 
 		c.getProbesAndResources(FamilyTypeMySQL)
-		// If we are not in a MySQL dedicate server then calculate all
-		if !c.request.MySQLDedicated {
-			c.getProbesAndResources(FamilyTypeProxy)
-			c.getProbesAndResources(FamilyTypeMonitor)
+		c.getProbesAndResources(FamilyTypeProxy)
+		c.getProbesAndResources(FamilyTypeMonitor)
+		if c.request.PBS != PBSOff {
+			if c.request.MySQLDedicated {
+				c.getBinlogServerResources()
+			}
+			c.getProbesAndResources(FamilyTypeBinlogServer)
 		}
 	}
 
@@ -835,15 +851,19 @@ func (c *Configurator) EvaluateResources(responseMsg ResponseMessage) (ResponseM
 	fmt.Fprintf(&b, "Tot Connections         = %d\n\n", c.reference.connections)
 
 	if c.request.MySQLDedicated {
-		fmt.Fprintf(&b, "MySQL Dedicated Instance activated  \n")
+		fmt.Fprintf(&b, "MySQL Dedicated Instance: HAProxy/PMM/PBS resources are additive on top of MySQL allocation\n")
 	}
 
 	fmt.Fprintf(&b, "memory assign to mysql Bytes   = %.0f\n", c.reference.memoryMySQL)
 	fmt.Fprintf(&b, "memory assign to Proxy Bytes   = %.0f\n", c.reference.memoryProxy)
 	fmt.Fprintf(&b, "memory assign to Monitor Bytes = %.0f\n", c.reference.memoryPMM)
-	fmt.Fprintf(&b, "cpus assign to mysql  = %.0f\n", c.reference.cpusMySQL)
-	fmt.Fprintf(&b, "cpus assign to Proxy  = %.0f\n", c.reference.cpusProxy)
-	fmt.Fprintf(&b, "cpus assign to Monitor= %.0f\n\n", c.reference.cpusPMM)
+	fmt.Fprintf(&b, "cpus assign to mysql           = %.0f\n", c.reference.cpusMySQL)
+	fmt.Fprintf(&b, "cpus assign to Proxy           = %.0f\n", c.reference.cpusProxy)
+	fmt.Fprintf(&b, "cpus assign to Monitor         = %.0f\n", c.reference.cpusPMM)
+	if c.request.PBS != PBSOff {
+		fmt.Fprintf(&b, "memory assign to PBS Bytes     = %.0f (storage: %s)\n", c.reference.memoryBinlogServer, c.request.PBS)
+		fmt.Fprintf(&b, "cpus assign to PBS             = %.0f (storage: %s)\n\n", c.reference.cpusBinlogServer, c.request.PBS)
+	}
 
 	if c.request.DBType == "pxc" {
 		fmt.Fprintf(&b, "Gcache mem on disk      = %d\n", c.reference.gcache)
@@ -868,6 +888,73 @@ func (c *Configurator) EvaluateResources(responseMsg ResponseMessage) (ResponseM
 	return c.FillResponseMessage(bpPct, responseMsg, b, c.request.DBType)
 }
 
+// getBinlogServerResources calculates CPU (millicores) and RAM (bytes) for the Percona Binlog
+// Server when mysqldedicated=true. Resources are derived from MySQL's own allocation rather
+// than a fixed dimension-table ratio, because binlog throughput is a direct function of MySQL
+// write activity.
+//
+// CPU drivers:
+//   - Base process cost (50m)
+//   - MySQL CPU × write intensity factor (proxy for binlog byte throughput)
+//   - Connection count × write ratio × 0.5m (proxy for binlog event rate)
+//   - Replica serving overhead (10m per downstream replica)
+//   - S3 upload amplification surcharge (×1.15) when pbs="s3"
+//
+// RAM drivers:
+//   - Base binary/library overhead (64 MB)
+//   - 3 × checkpoint buffer: ×2 for vector doubling, ×1 extra for AES-256-CTR encryption copy
+//   - Checkpoint buffer proxy: mysqlRAM × writeRatio × 0.02 × connectionPressure
+//   - Connection pressure factor: scales buffer up to 1.5× at high concurrency + heavy write
+//   - Per-replica state: 3 MB × replica count
+//   - AWS SDK client buffers (32 MB) when pbs="s3"
+//
+// Tmax (largest transaction size) is excluded — it cannot be estimated without application profiling.
+func (c *Configurator) getBinlogServerResources() {
+	var writeCPUFactor, writeRatio float64
+	switch c.reference.loadID {
+	case 1: // MostlyReads
+		writeCPUFactor, writeRatio = 0.01, 0.05
+	case 2: // SomeWrites
+		writeCPUFactor, writeRatio = 0.03, 0.20
+	case 3: // EqualReadsWrites
+		writeCPUFactor, writeRatio = 0.07, 0.50
+	default: // HeavyWrites
+		writeCPUFactor, writeRatio = 0.12, 0.80
+	}
+
+	replicaCount := math.Max(1, math.Floor(float64(c.reference.connections)*0.01))
+
+	const baseMem       = 67108864.0  // 64 MB: C++ binary + libs + OS buffers
+	const maxCheckpoint = 536870912.0 // 512 MB cap
+	const ramPerReplica = 3145728.0   // 3 MB per downstream replica
+	const s3ClientMem   = 33554432.0  // 32 MB: AWS SDK client buffers (empirical estimate)
+
+	// Connection pressure: more concurrent writers at high load increase in-flight buffer size.
+	// Capped at 50% above baseline to avoid runaway on very high connection counts.
+	// Tmax (largest transaction size) is excluded — it cannot be estimated without application profiling.
+	connectionPressure := 1.0 + math.Min(float64(c.reference.connections)*writeRatio*0.002, 0.5)
+	checkpointSize := math.Min(c.reference.memoryMySQL*writeRatio*0.02*connectionPressure, maxCheckpoint)
+
+	// Connection-based event rate component: each active write connection contributes to binlog
+	// event throughput, scaled by write intensity.
+	connectionCPU := math.Ceil(float64(c.reference.connections) * writeRatio * 0.5)
+
+	var cpus, memory float64
+	if c.request.PBS == PBSS3 {
+		// S3: upload amplification surcharge on CPU (~(n+1)/2 re-upload factor approximated as 1.15×).
+		// RAM: add AWS client buffer overhead on top of encryption worst-case (3× checkpoint).
+		cpus = 50.0 + math.Ceil((c.reference.cpusMySQL*writeCPUFactor+connectionCPU)*1.15) + replicaCount*10.0
+		memory = baseMem + s3ClientMem + 3*checkpointSize + replicaCount*ramPerReplica
+	} else {
+		// Local filesystem: no upload amplification, no AWS client overhead.
+		cpus = 50.0 + math.Ceil(c.reference.cpusMySQL*writeCPUFactor+connectionCPU) + replicaCount*10.0
+		memory = baseMem + 3*checkpointSize + replicaCount*ramPerReplica
+	}
+
+	c.reference.cpusBinlogServer = cpus
+	c.reference.memoryBinlogServer = memory
+}
+
 func (c *Configurator) getResourcesByFamily(family string) (float64, float64) {
 	switch family {
 	case FamilyTypeMySQL:
@@ -876,6 +963,8 @@ func (c *Configurator) getResourcesByFamily(family string) (float64, float64) {
 		return c.reference.cpusProxy, c.reference.memoryProxy
 	case FamilyTypeMonitor:
 		return c.reference.cpusPMM, c.reference.memoryPMM
+	case FamilyTypeBinlogServer:
+		return c.reference.cpusBinlogServer, c.reference.memoryBinlogServer
 	default:
 		return 0.0, 0.0
 	}
