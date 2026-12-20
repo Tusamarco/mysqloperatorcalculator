@@ -230,4 +230,55 @@ const (
 	// MaxAutoConnections caps the auto-connection search loop (connections = 0) to
 	// prevent an unbounded loop on very large instances.
 	MaxAutoConnections = 500000
+
+	// ---------------------------------------------------------------------------
+	// HAProxy resource formula constants (mysqldedicated=true only)
+	//
+	// HAProxy runs as a Layer-4 TCP proxy with TLS termination. It has no knowledge
+	// of the SQL protocol — a read connection and a write connection are identical.
+	// CPU cost is driven by two things only:
+	//   1. New connection setup: TLS handshake (one-time cost per connection)
+	//   2. Persistent connection maintenance: keeping the TLS session alive
+	// There is no per-query cost term.
+	//
+	// Calibration: 1024 connections, TLS, 2 CPU sufficient → 2m per persistent connection.
+	// ---------------------------------------------------------------------------
+
+	// HAProxyFixedOverhead is the baseline CPU millicores for the HAProxy master
+	// process plus two default worker threads (12m each).
+	HAProxyFixedOverhead = 36.0
+
+	// HAProxyConnCostSec is the CPU cost per new TLS connection setup in seconds
+	// (TCP handshake + TLS ClientHello/ServerHello + certificate verification).
+	HAProxyConnCostSec = 900e-6
+
+	// HAProxyMillicoresPerConn is the steady-state CPU cost per persistent TLS
+	// connection: session keepalive, timeout tracking, health-check state.
+	HAProxyMillicoresPerConn = 1.65
+
+	// HAProxyMinCPU is the minimum CPU floor regardless of connection count.
+	// Covers TLS session cache maintenance, master-process overhead, and health checks
+	// to all MySQL backends even when active connections are few.
+	HAProxyMinCPU = 200.0
+
+	// New-connection (TLS handshake) rate as a fraction of active connections per second.
+	// Reflects application connection-churn behaviour
+	// heavy-write workloads reconnect more often (transaction-per-connection patterns).
+	HAProxyReconnectRateRead        = 0.01
+	HAProxyReconnectRateSomeWrites  = 0.04
+	HAProxyReconnectRateEqualRW     = 0.05
+	HAProxyReconnectRateHeavyWrites = 0.06
+	//HAProxyReconnectRate = 1.13
+
+	// HAProxyMemoryBaseMB is the fixed memory floor: TLS session cache, master
+	// process arena, health-check connection state, OS-mapped libraries.
+	// Calibrated: 16-connection TPCC test with 0.5 MB/conn left ~192 MB as base cost.
+	HAProxyMemoryBaseMB = 192.0
+
+	// HAProxyMemoryPerThreadMB is the per-worker-thread arena allocation (1 MB).
+	HAProxyMemoryPerThreadMB = 1.0
+
+	// HAProxyMemoryPerConnMB is the per-connection memory cost: OpenSSL SSL context,
+	// BIO pair buffers, HAProxy internal session state.
+	HAProxyMemoryPerConnMB = 0.3
 )

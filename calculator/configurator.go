@@ -98,12 +98,12 @@ func (c *Configurator) Init(r ConfigurationRequest, fam map[string]Family, conf 
 	}
 
 	c.reference = &references{
-		memory:       dim.MemoryBytes,
-		cpus:         dim.Cpu,
-		gcacheLoad:   1,
-		loadID:       load.ID,
-		dimension:    dim.ID,
-		connections:  connections,
+		memory:             dim.MemoryBytes,
+		cpus:               dim.Cpu,
+		gcacheLoad:         1,
+		loadID:             load.ID,
+		dimension:          dim.ID,
+		connections:        connections,
 		cpusPMM:            float64(dim.PMMCPU),
 		cpusProxy:          float64(dim.ProxyCPU),
 		cpusMySQL:          float64(dim.MySQLCPU),
@@ -112,7 +112,7 @@ func (c *Configurator) Init(r ConfigurationRequest, fam map[string]Family, conf 
 		memoryProxy:        dim.ProxyMemory,
 		memoryPMM:          dim.PMMMemory,
 		memoryBinlogServer: dim.PBSMemory,
-		gcsCacheLoad: 1,
+		gcsCacheLoad:       1,
 	}
 
 	// When PBS is off and MySQL is not dedicated, the PBS slice of the dimension is
@@ -209,6 +209,9 @@ func (c *Configurator) ProcessRequest() map[string]Family {
 		c.getInnoDBBufferPool(true)
 
 		c.getProbesAndResources(FamilyTypeMySQL)
+		if c.request.MySQLDedicated {
+			c.getHAProxyResources()
+		}
 		c.getProbesAndResources(FamilyTypeProxy)
 		c.getProbesAndResources(FamilyTypeMonitor)
 		if c.request.PBS != PBSOff {
@@ -888,6 +891,56 @@ func (c *Configurator) EvaluateResources(responseMsg ResponseMessage) (ResponseM
 	return c.FillResponseMessage(bpPct, responseMsg, b, c.request.DBType)
 }
 
+// getHAProxyResources calculates CPU (millicores) and RAM (bytes) for HAProxy
+// when mysqldedicated=true.
+//
+// HAProxy operates as a Layer-4 TCP proxy with TLS termination. It has no knowledge
+// of the SQL protocol — a read connection and a write connection are identical at the
+// byte-forwarding level. There is no per-query cost term.
+//
+// CPU formula:
+//
+//	R    = connections × reconnectRate[loadID]   (new TLS handshakes per second)
+//	cpus = max(HAProxyMinCPU,
+//	           HAProxyFixedOverhead
+//	           + ceil(R × HAProxyConnCostSec × 1000)   (TLS handshake CPU)
+//	           + C × HAProxyMillicoresPerConn)          (persistent session maintenance)
+//
+// Memory formula:
+//
+//	T      = ceil(cpus / 1000)
+//	memory = (HAProxyMemoryBaseMB + T×HAProxyMemoryPerThreadMB + C×HAProxyMemoryPerConnMB) × 1 MiB
+func (c *Configurator) getHAProxyResources() {
+	var reconnectRate float64
+	switch c.reference.loadID {
+	case LoadTypeMostlyReads:
+		reconnectRate = HAProxyReconnectRateRead
+	case LoadTypeSomeWrites:
+		reconnectRate = HAProxyReconnectRateSomeWrites
+	case LoadTypeEqualReadsWrites:
+		reconnectRate = HAProxyReconnectRateEqualRW
+	default: // HeavyWrites
+		reconnectRate = HAProxyReconnectRateHeavyWrites
+	}
+
+	C := float64(c.reference.connections)
+	R := C * reconnectRate
+
+	cpus := math.Max(
+		HAProxyMinCPU,
+		HAProxyFixedOverhead+
+			math.Ceil(R*HAProxyConnCostSec*1000)+
+			C*HAProxyMillicoresPerConn,
+	)
+
+	T := math.Ceil(cpus / 1000)
+	memoryMB := HAProxyMemoryBaseMB + T*HAProxyMemoryPerThreadMB + C*HAProxyMemoryPerConnMB
+	memory := memoryMB * 1024 * 1024
+
+	c.reference.cpusProxy = cpus
+	c.reference.memoryProxy = memory
+}
+
 // getBinlogServerResources calculates CPU (millicores) and RAM (bytes) for the Percona Binlog
 // Server when mysqldedicated=true. Resources are derived from MySQL's own allocation rather
 // than a fixed dimension-table ratio, because binlog throughput is a direct function of MySQL
@@ -924,10 +977,10 @@ func (c *Configurator) getBinlogServerResources() {
 
 	replicaCount := math.Max(1, math.Floor(float64(c.reference.connections)*0.01))
 
-	const baseMem       = 67108864.0  // 64 MB: C++ binary + libs + OS buffers
+	const baseMem = 67108864.0        // 64 MB: C++ binary + libs + OS buffers
 	const maxCheckpoint = 536870912.0 // 512 MB cap
 	const ramPerReplica = 3145728.0   // 3 MB per downstream replica
-	const s3ClientMem   = 33554432.0  // 32 MB: AWS SDK client buffers (empirical estimate)
+	const s3ClientMem = 33554432.0    // 32 MB: AWS SDK client buffers (empirical estimate)
 
 	// Connection pressure: more concurrent writers at high load increase in-flight buffer size.
 	// Capped at 50% above baseline to avoid runaway on very high connection counts.

@@ -111,6 +111,18 @@ func (c *Configurator) HegelGetRedoLogFilesNumber(dimension int64, parameter Par
 	return c.getRedoLogFilesNumber(dimension, parameter)
 }
 
+// HegelGetHAProxyResources calls getHAProxyResources and returns the resulting
+// cpusProxy and memoryProxy values. Only meaningful when MySQLDedicated=true.
+func (c *Configurator) HegelGetHAProxyResources() (float64, float64) {
+	c.getHAProxyResources()
+	return c.reference.cpusProxy, c.reference.memoryProxy
+}
+
+// HegelSetMySQLDedicated sets the MySQLDedicated flag on the configurator's request.
+func (c *Configurator) HegelSetMySQLDedicated(v bool) {
+	c.request.MySQLDedicated = v
+}
+
 // HegelSetPBS sets the PBS storage mode on the configurator's request.
 func (c *Configurator) HegelSetPBS(pbs string) {
 	c.request.PBS = pbs

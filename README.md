@@ -160,6 +160,58 @@ myRequest.PBS = calculator.PBSOff  // "off" — disabled (default)
 
 ---
 
+## 🔀 HAProxy Resource Calculation (MySQL Dedicated Mode)
+
+When `mysqldedicated = true`, HAProxy resources are computed from a connection-driven formula rather than the fixed dimension-table ratios.
+
+### Design principle
+
+HAProxy is a **Layer-4 TCP proxy with TLS termination**. It has no knowledge of the SQL protocol — a connection carrying `SELECT` statements and one carrying `INSERT/UPDATE/COMMIT` are byte-for-byte identical at the TCP level. There is no per-query cost term. The only CPU drivers are:
+
+1. **New TLS connection setup** — the handshake (TCP + TLS ClientHello/ServerHello + certificate verification) is the most expensive single event.
+2. **Persistent connection maintenance** — keeping the TLS session alive (timeout tracking, keepalive, health-check state) has a small but constant per-connection cost.
+
+### CPU formula
+
+```
+R    = connections × reconnectRate[loadID]          (new TLS handshakes per second)
+cpus = max(HAProxyMinCPU,
+           HAProxyFixedOverhead
+           + ceil(R × HAProxyConnCostSec × 1000)    (TLS handshake CPU)
+           + C × HAProxyMillicoresPerConn)           (persistent session overhead)
+```
+
+The `reconnectRate` varies by load type because application connection-churn behaviour correlates with write intensity — heavy-write workloads (e.g., transaction-per-connection patterns, frequent error reconnects) tear down and re-establish TLS sessions more often.
+
+| Load type | `reconnectRate` |
+|:---|:---:|
+| Mostly Reads (1) | 0.01 |
+| Some Writes (2) | 0.04 |
+| Equal Reads/Writes (3) | 0.05 |
+| Heavy Writes (4) | 0.06 |
+
+### Memory formula
+
+Memory is entirely connection-count driven — load type does not affect it, because all connections are structurally identical at L4.
+
+```
+T      = ceil(cpus / 1000)
+memMB  = HAProxyMemoryBaseMB
+       + T × HAProxyMemoryPerThreadMB
+       + C × HAProxyMemoryPerConnMB
+memory = memMB × 1 MiB
+```
+
+| Component | Value | What it covers |
+|:---|:---:|:---|
+| `HAProxyMemoryBaseMB` | 192 MB | TLS session cache, master-process arena, health-check state, OS-mapped libraries |
+| `HAProxyMemoryPerThreadMB` | 1 MB | Per-worker-thread arena |
+| `HAProxyMemoryPerConnMB` | 0.3 MB | OpenSSL SSL context, BIO pair buffers, HAProxy internal session state |
+
+**When `mysqldedicated = false`**, HAProxy resources are taken from the pre-defined dimension table (ratio-based), and the total stays within the shared ceiling.
+
+---
+
 ## 📤 Output Structure
 
 When `output = "json"`, the response contains three top‑level sections:
@@ -835,6 +887,22 @@ All tuning knobs are defined in `calculator/constants.go`. The table below docum
 | `CPUConnectionMillFactorReadWriteEqual` | `1.6` | Equal reads/writes |
 | `CPUConnectionMillFactorReadWriteHeavy` | `2.0` | Heavy writes |
 
+### HAProxy resource formula constants (`mysqldedicated=true` only)
+
+| Constant | Value | Description |
+|:---|:---:|:---|
+| `HAProxyFixedOverhead` | `36.0` m | Baseline CPU for HAProxy master process plus two default worker threads. |
+| `HAProxyConnCostSec` | `900 µs` | CPU cost per new TLS connection setup (TCP + TLS handshake + certificate verification). |
+| `HAProxyMillicoresPerConn` | `1.65` m | Steady-state CPU per persistent TLS connection: keepalive, timeout tracking, health-check state. |
+| `HAProxyMinCPU` | `200.0` m | Minimum CPU floor regardless of connection count. Covers TLS session cache and backend health checks. |
+| `HAProxyReconnectRateRead` | `0.01` | New TLS handshakes per second as a fraction of active connections — Mostly Reads. |
+| `HAProxyReconnectRateSomeWrites` | `0.04` | Same — Some Writes. |
+| `HAProxyReconnectRateEqualRW` | `0.05` | Same — Equal Reads/Writes. |
+| `HAProxyReconnectRateHeavyWrites` | `0.06` | Same — Heavy Writes. |
+| `HAProxyMemoryBaseMB` | `192.0` MB | Fixed memory floor: TLS session cache, master-process arena, health-check state, OS-mapped libraries. |
+| `HAProxyMemoryPerThreadMB` | `1.0` MB | Per-worker-thread arena allocation. |
+| `HAProxyMemoryPerConnMB` | `0.3` MB | Per-connection memory: OpenSSL SSL context, BIO pair buffers, HAProxy internal session state. |
+
 ### Connection and auto-scale thresholds
 
 | Constant | Value | Description |
@@ -963,7 +1031,9 @@ limit_cpu   = allocatedCPU (millicores)
 request_cpu = limit_cpu × 0.95
 ```
 
-For PBS specifically, when `mysqldedicated = true`, the allocated CPU and memory are computed by `getBinlogServerResources()` using the formula described in the PBS section above, not from the dimension table ratios.
+When `mysqldedicated = true`:
+- **HAProxy** CPU and memory are computed by `getHAProxyResources()` using the connection-driven formula described in the HAProxy section above, not from the dimension table ratios.
+- **PBS** CPU and memory (when `pbs != "off"`) are computed by `getBinlogServerResources()` using the write-intensity formula described in the PBS section above, not from the dimension table ratios.
 
 ### Phase 9 — MySQL Version Filtering
 
