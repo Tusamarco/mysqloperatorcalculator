@@ -112,6 +112,9 @@ func (moc *MySQLOperatorCalculator) GetCalculate() (error, ResponseMessage, map[
 	if moc.IncomingRequest.PBS == PBSOff {
 		delete(Families, FamilyTypeBinlogServer)
 	}
+	if moc.IncomingRequest.Backup == XtrabackupOff || moc.IncomingRequest.Backup == "" {
+		delete(Families, FamilyTypeBackup)
+	}
 
 	return calcErr, message, Families
 }
@@ -208,6 +211,10 @@ func (moc *MySQLOperatorCalculator) GetHumanOutput(message ResponseMessage, requ
 		pbs := family.ParseGroupsHuman()
 		b.Write(pbs.Bytes())
 	}
+	if family, ok := families[FamilyTypeBackup]; ok {
+		bkp := family.ParseGroupsHuman()
+		b.Write(bkp.Bytes())
+	}
 
 	return b, nil
 }
@@ -261,7 +268,7 @@ func exitWithCode(errorCode int) {
 
 // GetFamily retrieves the Family object corresponding to the given family name or returns an error if the name is invalid.
 func (moc *MySQLOperatorCalculator) GetFamily(familyname string) (Family, error) {
-	if familyname == FamilyTypeMySQL || familyname == FamilyTypeProxy || familyname == FamilyTypeMonitor || familyname == FamilyTypeBinlogServer {
+	if familyname == FamilyTypeMySQL || familyname == FamilyTypeProxy || familyname == FamilyTypeMonitor || familyname == FamilyTypeBinlogServer || familyname == FamilyTypeBackup {
 		return moc.configurator.families[familyname], nil
 	}
 	return Family{}, errors.New("ERROR: Invalid Family name")

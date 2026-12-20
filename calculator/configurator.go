@@ -47,6 +47,8 @@ type references struct {
 	memoryPMM           float64 // memory assigned to pmm
 	cpusBinlogServer    float64 // cpu assigned to binlog server
 	memoryBinlogServer  float64 // memory assigned to binlog server
+	cpusBackup          float64 // cpu assigned to xtrabackup job
+	memoryBackup        float64 // memory assigned to xtrabackup job
 	gcsCache            int64   // assigned GR GCScache dimension
 	gcsCacheFootprint   int64   // GR GCScache expected file footprint in memory
 	gcsCacheLoad        float64 // // TODO make it dynamic as for PXC GCSCache. GR GCScache load adj factor base on memory available
@@ -219,6 +221,10 @@ func (c *Configurator) ProcessRequest() map[string]Family {
 				c.getBinlogServerResources()
 			}
 			c.getProbesAndResources(FamilyTypeBinlogServer)
+		}
+		if c.request.Backup != XtrabackupOff && c.request.Backup != "" {
+			c.getXtrabackupResources()
+			c.getJobResources(FamilyTypeBackup)
 		}
 	}
 
@@ -867,6 +873,10 @@ func (c *Configurator) EvaluateResources(responseMsg ResponseMessage) (ResponseM
 		fmt.Fprintf(&b, "memory assign to PBS Bytes     = %.0f (storage: %s)\n", c.reference.memoryBinlogServer, c.request.PBS)
 		fmt.Fprintf(&b, "cpus assign to PBS             = %.0f (storage: %s)\n\n", c.reference.cpusBinlogServer, c.request.PBS)
 	}
+	if c.request.Backup != XtrabackupOff && c.request.Backup != "" {
+		fmt.Fprintf(&b, "memory assign to Backup Bytes  = %.0f (mode: %s)\n", c.reference.memoryBackup, c.request.Backup)
+		fmt.Fprintf(&b, "cpus assign to Backup          = %.0f (mode: %s)\n\n", c.reference.cpusBackup, c.request.Backup)
+	}
 
 	if c.request.DBType == "pxc" {
 		fmt.Fprintf(&b, "Gcache mem on disk      = %d\n", c.reference.gcache)
@@ -939,6 +949,70 @@ func (c *Configurator) getHAProxyResources() {
 
 	c.reference.cpusProxy = cpus
 	c.reference.memoryProxy = memory
+}
+
+// getXtrabackupResources calculates CPU (millicores) and RAM (bytes) for a Percona XtraBackup
+// job. Two distinct profiles are modelled, selected by c.request.Backup:
+//
+// backup  (--backup): page copy + redo log tail. Primarily I/O-bound. CPU scales with
+//
+//	--parallel threads, derived from MySQL CPU / 2, capped at XtrabackupBackupMaxParallel.
+//
+// prepare (--prepare): redo log apply. Single-threaded CPU; memory is the dominant cost.
+//
+//	--use-memory must hold the active redo log working set for single-pass apply.
+//	Sized as a fraction of the calculated redo log dimension, clamped to [500 MB, 10 GB].
+//	The fraction increases with write intensity because denser redo logs need a larger
+//	in-memory window to avoid multi-pass I/O.
+//
+// Memory formula (prepare):
+//
+//	memory = clamp(innoDBRedoLogDim × redoFraction[loadID],
+//	               XtrabackupPrepareMemoryMinMB × 1 MiB,
+//	               XtrabackupPrepareMemoryMaxMB × 1 MiB)
+func (c *Configurator) getXtrabackupResources() {
+	if c.request.Backup == XtrabackupPrepare {
+		var redoFraction float64
+		switch c.reference.loadID {
+		case LoadTypeMostlyReads:
+			redoFraction = XtrabackupPrepareRedoFractionMostlyReads
+		case LoadTypeSomeWrites:
+			redoFraction = XtrabackupPrepareRedoFractionSomeWrites
+		case LoadTypeEqualReadsWrites:
+			redoFraction = XtrabackupPrepareRedoFractionEqualRW
+		default: // HeavyWrites
+			redoFraction = XtrabackupPrepareRedoFractionHeavyWrites
+		}
+
+		rawMemory := float64(c.reference.innoDBRedoLogDim) * redoFraction
+		minBytes := XtrabackupPrepareMemoryMinMB * 1024 * 1024
+		maxBytes := XtrabackupPrepareMemoryMaxMB * 1024 * 1024
+
+		c.reference.cpusBackup = XtrabackupPrepareFixedCPU
+		c.reference.memoryBackup = math.Max(minBytes, math.Min(maxBytes, rawMemory))
+		return
+	}
+
+	// backup phase
+	parallel := math.Min(
+		math.Ceil(c.reference.cpusMySQL/1000.0/2.0),
+		XtrabackupBackupMaxParallel,
+	)
+	cpus := XtrabackupBackupFixedOverhead + parallel*XtrabackupBackupCPUPerThread
+	memoryMB := XtrabackupBackupMemoryBaseMB + parallel*XtrabackupBackupMemoryPerThreadMB
+
+	c.reference.cpusBackup = cpus
+	c.reference.memoryBackup = memoryMB * 1024 * 1024
+}
+
+// getJobResources writes CPU and memory into the resources group of a batch-job family.
+// Unlike getProbesAndResources, it does not touch liveness/readiness probes — batch jobs
+// are not persistent processes and have no probe concept.
+func (c *Configurator) getJobResources(family string) {
+	group := c.families[family].Groups["resources"]
+	cpus, memory := c.getResourcesByFamily(family)
+	group = c.setResources(group, cpus, memory)
+	c.families[family].Groups["resources"] = group
 }
 
 // getBinlogServerResources calculates CPU (millicores) and RAM (bytes) for the Percona Binlog
@@ -1018,6 +1092,8 @@ func (c *Configurator) getResourcesByFamily(family string) (float64, float64) {
 		return c.reference.cpusPMM, c.reference.memoryPMM
 	case FamilyTypeBinlogServer:
 		return c.reference.cpusBinlogServer, c.reference.memoryBinlogServer
+	case FamilyTypeBackup:
+		return c.reference.cpusBackup, c.reference.memoryBackup
 	default:
 		return 0.0, 0.0
 	}

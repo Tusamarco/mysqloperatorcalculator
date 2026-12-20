@@ -55,6 +55,7 @@ type Configuration struct {
 	ProviderCostPct float64       `json:"providercostpct"`
 	MySQLDedicated  bool          `json:"mysqldedicated"`
 	PBS             string        `json:"pbs"`
+	Backup          string        `json:"backup"`
 }
 
 type ConfigurationRequest struct {
@@ -67,6 +68,7 @@ type ConfigurationRequest struct {
 	ProviderCostPct float64   `json:"providercostpct"`
 	MySQLDedicated  bool      `json:"mysqldedicated"`
 	PBS             string    `json:"pbs"`
+	Backup          string    `json:"backup"`
 }
 
 type Dimension struct {
@@ -339,6 +341,16 @@ func (family *Family) Init(DBTypeRequest string) map[string]Family {
 		}},
 	}
 
+	// XtraBackup is a batch job, not a persistent sidecar — no liveness/readiness probes.
+	xtrabackupGroups := map[string]ParameterGroup{
+		"resources": {"resources", map[string]Parameter{
+			"request_memory": {"memory", "request", "resources", "1", "1", 1, 2, MySQLVersions{}},
+			"request_cpu":    {"cpu", "request", "resources", "500", "500", 500, 16000, MySQLVersions{}},
+			"limit_memory":   {"memory", "limit", "resources", "1", "1", 1, 2, MySQLVersions{}},
+			"limit_cpu":      {"cpu", "limit", "resources", "500", "500", 500, 16000, MySQLVersions{}},
+		}},
+	}
+
 	mysqlGroups["configuration_connection"] = ParameterGroup{"connections", connectionGroup}
 	mysqlGroups["configuration_server"] = ParameterGroup{"server", serverGroup}
 	mysqlGroups["configuration_innodb"] = ParameterGroup{"innodb", innodbGroup}
@@ -361,6 +373,7 @@ func (family *Family) Init(DBTypeRequest string) map[string]Family {
 		FamilyTypeProxy:        {"haproxy", haproxyGroups},
 		FamilyTypeMonitor:      {"pmm", pmmGroups},
 		FamilyTypeBinlogServer: {"binlogserver", binlogServerGroups},
+		FamilyTypeBackup:       {"xtrabackup", xtrabackupGroups},
 	}
 }
 

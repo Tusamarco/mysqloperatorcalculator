@@ -61,10 +61,15 @@ const (
 	FamilyTypeProxy        = "proxy"        // HAProxy sidecar configuration family
 	FamilyTypeMonitor      = "monitor"      // PMM monitoring sidecar configuration family
 	FamilyTypeBinlogServer = "binlogserver" // Percona Binlog Server
+	FamilyTypeBackup       = "xtrabackup"  // Percona XtraBackup job
 
 	PBSOff = "off" // Binlog server disabled
 	PBSOn  = "on"  // Binlog server enabled with local filesystem storage
 	PBSS3  = "s3"  // Binlog server enabled with S3-compatible object storage
+
+	XtrabackupOff     = "off"     // XtraBackup disabled (default)
+	XtrabackupBackup  = "backup"  // Size resources for the --backup phase (I/O-driven copy)
+	XtrabackupPrepare = "prepare" // Size resources for the --prepare phase (redo log apply)
 
 	GroupNameMySQLd    = "mysqld"        // MySQL daemon parameters (my.cnf variables)
 	GroupNameProbes    = "probes"        // Kubernetes liveness / readiness probe timings
@@ -281,4 +286,61 @@ const (
 	// HAProxyMemoryPerConnMB is the per-connection memory cost: OpenSSL SSL context,
 	// BIO pair buffers, HAProxy internal session state.
 	HAProxyMemoryPerConnMB = 0.3
+
+	// ---------------------------------------------------------------------------
+	// XtraBackup resource formula constants
+	//
+	// Two distinct resource profiles are modelled:
+	//
+	//   backup  (--backup): streams pages to destination while tailing the redo log.
+	//           Primarily I/O-bound. CPU scales with parallel copy threads.
+	//
+	//   prepare (--prepare): applies the captured redo log in-memory to reach
+	//           consistency. Memory-bound: --use-memory must hold the active redo
+	//           log working set. CPU is single-threaded (redo apply is serialised).
+	// ---------------------------------------------------------------------------
+
+	// --- Backup phase ---
+
+	// XtrabackupBackupFixedOverhead is the baseline CPU millicores: redo log tail
+	// thread plus process overhead.
+	XtrabackupBackupFixedOverhead = 100.0
+
+	// XtrabackupBackupCPUPerThread is the CPU millicores per parallel copy thread.
+	// Threads are I/O-waiting most of the time; CPU cost is low.
+	XtrabackupBackupCPUPerThread = 150.0
+
+	// XtrabackupBackupMaxParallel caps --parallel threads. Beyond 8, additional
+	// threads show diminishing returns due to I/O saturation.
+	XtrabackupBackupMaxParallel = 8.0
+
+	// XtrabackupBackupMemoryBaseMB is the fixed memory floor: redo log read-ahead
+	// buffer (100 MB default) plus XtraBackup binary and OS buffers.
+	XtrabackupBackupMemoryBaseMB = 256.0
+
+	// XtrabackupBackupMemoryPerThreadMB is the per-thread page buffer allocation.
+	XtrabackupBackupMemoryPerThreadMB = 32.0
+
+	// --- Prepare phase ---
+
+	// XtrabackupPrepareFixedCPU is the CPU millicores for redo log apply.
+	// The apply loop is single-threaded; CPU demand is constant regardless of
+	// instance size.
+	XtrabackupPrepareFixedCPU = 500.0
+
+	// Fraction of the calculated redo log size that must fit in --use-memory for
+	// a single-pass apply. Larger write workloads keep a denser active redo window,
+	// requiring a higher fraction in memory to avoid multi-pass I/O.
+	XtrabackupPrepareRedoFractionMostlyReads = 0.10
+	XtrabackupPrepareRedoFractionSomeWrites  = 0.20
+	XtrabackupPrepareRedoFractionEqualRW     = 0.35
+	XtrabackupPrepareRedoFractionHeavyWrites = 0.50
+
+	// XtrabackupPrepareMemoryMinMB is the hard floor for --use-memory regardless
+	// of the redo log fraction result.
+	XtrabackupPrepareMemoryMinMB = 500.0
+
+	// XtrabackupPrepareMemoryMaxMB is the ceiling for --use-memory. Very large
+	// heavy-write instances would otherwise produce impractical values.
+	XtrabackupPrepareMemoryMaxMB = 10240.0
 )

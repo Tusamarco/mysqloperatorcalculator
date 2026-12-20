@@ -128,6 +128,24 @@ func (c *Configurator) HegelSetPBS(pbs string) {
 	c.request.PBS = pbs
 }
 
+// HegelSetBackup sets the backup mode on the configurator's request.
+func (c *Configurator) HegelSetBackup(mode string) {
+	c.request.Backup = mode
+}
+
+// HegelSetInnoDBRedoLogDim sets innoDBRedoLogDim directly for tests that need to
+// exercise getXtrabackupResources without running the full MySQL calculation chain.
+func (c *Configurator) HegelSetInnoDBRedoLogDim(dim int64) {
+	c.reference.innoDBRedoLogDim = dim
+}
+
+// HegelGetXtrabackupResources calls getXtrabackupResources and returns the resulting
+// cpusBackup and memoryBackup values.
+func (c *Configurator) HegelGetXtrabackupResources() (float64, float64) {
+	c.getXtrabackupResources()
+	return c.reference.cpusBackup, c.reference.memoryBackup
+}
+
 // HegelGetBinlogServerResources calls getBinlogServerResources and returns
 // the resulting cpusBinlogServer and memoryBinlogServer values.
 func (c *Configurator) HegelGetBinlogServerResources() (float64, float64) {
