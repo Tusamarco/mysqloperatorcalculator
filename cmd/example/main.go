@@ -35,12 +35,12 @@ func testGetconfiguration(moc calculator.MySQLOperatorCalculator) {
 
 	myRequest.LoadType = calculator.LoadType{ID: calculator.LoadTypeSomeWrites}
 	myRequest.DBType = calculator.DBTypeGroupReplication
-	myRequest.Output = calculator.ResultOutputFormatJSON
-	myRequest.Connections = 3000
+	myRequest.Output = calculator.ResultOutputFormatHuman
+	myRequest.Connections = 1000
 	myRequest.MySQLVersion = calculator.Version{Major: 8, Minor: 4, Patch: 8}
-	myRequest.ProviderCostPct = 0.12
-	myRequest.MySQLDedicated = true
-	myRequest.PBS = calculator.PBSS3
+	myRequest.ProviderCostPct = 0.0
+	myRequest.MySQLDedicated = false
+	myRequest.PBS = calculator.PBSOff
 
 	myRequest.Dimension = calculator.Dimension{ID: calculator.DimensionOpen, Cpu: 4000, Memory: "2.5G"}
 

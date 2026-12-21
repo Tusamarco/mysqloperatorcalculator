@@ -860,7 +860,7 @@ func (c *Configurator) EvaluateResources(responseMsg ResponseMessage) (ResponseM
 	fmt.Fprintf(&b, "Tot Connections         = %d\n\n", c.reference.connections)
 
 	if c.request.MySQLDedicated {
-		fmt.Fprintf(&b, "MySQL Dedicated Instance: HAProxy/PMM/PBS resources are additive on top of MySQL allocation\n")
+		fmt.Fprintf(&b, "MySQL Dedicated Instance: HAProxy/PMM/PBS/XtraBackup resources are additive on top of MySQL allocation\n")
 	}
 
 	fmt.Fprintf(&b, "memory assign to mysql Bytes   = %.0f\n", c.reference.memoryMySQL)
@@ -871,7 +871,7 @@ func (c *Configurator) EvaluateResources(responseMsg ResponseMessage) (ResponseM
 	fmt.Fprintf(&b, "cpus assign to Monitor         = %.0f\n", c.reference.cpusPMM)
 	if c.request.PBS != PBSOff {
 		fmt.Fprintf(&b, "memory assign to PBS Bytes     = %.0f (storage: %s)\n", c.reference.memoryBinlogServer, c.request.PBS)
-		fmt.Fprintf(&b, "cpus assign to PBS             = %.0f (storage: %s)\n\n", c.reference.cpusBinlogServer, c.request.PBS)
+		fmt.Fprintf(&b, "cpus assign to PBS             = %.0f (storage: %s)\n", c.reference.cpusBinlogServer, c.request.PBS)
 	}
 	if c.request.Backup != XtrabackupOff && c.request.Backup != "" {
 		fmt.Fprintf(&b, "memory assign to Backup Bytes  = %.0f (mode: %s)\n", c.reference.memoryBackup, c.request.Backup)
