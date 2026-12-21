@@ -2,7 +2,7 @@
 
 ## 📖 Overview
 
-The **MySQL Operator Calculator** is a robust Go library designed to dynamically calculate the optimal configurations, Kubernetes resource requests, and limits for MySQL deployments. Built specifically with Kubernetes Operators in mind, it analyzes target hardware dimensions, expected connections, and load profiles to generate highly tuned configurations for **MySQL**, **HAProxy (Proxy)**, **Percona Monitoring and Management (Monitor)**, and optionally the **Percona Binlog Server (PBS)**.
+The **MySQL Operator Calculator** is a robust Go library designed to dynamically calculate the optimal configurations, Kubernetes resource requests, and limits for MySQL deployments. Built specifically with Kubernetes Operators in mind, it analyzes target hardware dimensions, expected connections, and load profiles to generate highly tuned configurations for **MySQL**, **HAProxy (Proxy)**, **Percona Monitoring and Management (Monitor)**, the **Percona Binlog Server (PBS)**, and **Percona XtraBackup** jobs.
 
 It supports **Percona XtraDB Cluster (Galera / PXC)**, **MySQL Group Replication**, and **classic asynchronous source/replica replication**, taking into account version-specific parameters and the hidden memory footprints of various MySQL internal structures (like GCache, GCS Cache, connection buffers, and temporary tables).
 
@@ -44,6 +44,7 @@ All parameters are passed as a JSON payload to the `/calculator` endpoint or via
 | `providercostpct` | `float` | No | Platform overhead (e.g., `0.15` = 15%). Default `0`. |
 | `mysqldedicated` | `bool` | No | When `true`, the calculator runs in **MySQL Dedicated** mode (see below). Default `false`. |
 | `pbs` | `string` | No | Percona Binlog Server mode: `"off"` (default), `"on"` (local filesystem), or `"s3"` (S3-compatible object storage). See PBS section below. |
+| `backup` | `string` | No | XtraBackup job sizing mode: `"off"` (default), `"backup"` (--backup phase), or `"prepare"` (--prepare phase). See XtraBackup section below. |
 
 > **💡 Important Notes:**
 > - Connection values below **50** are automatically raised to `50`.
@@ -212,6 +213,84 @@ memory = memMB × 1 MiB
 
 ---
 
+## 🗄️ XtraBackup Resource Calculation
+
+The `backup` field triggers resource sizing for a **Percona XtraBackup** batch job. It is independent of `mysqldedicated` and defaults to `"off"`. When active, an `xtrabackup` family is added to the response with CPU and memory limits sized for the requested phase.
+
+Two phases are modelled with fundamentally different resource drivers:
+
+### backup phase (`--backup`)
+
+Streams pages from the data directory to the target while tailing the redo log. The operation is **I/O-bound** — copy threads spend most of their time waiting on disk, so CPU demand is low and scales only with the number of parallel threads.
+
+**CPU formula:**
+```
+parallel = min(ceil(mysqlCPU / 1000 / 2), XtrabackupBackupMaxParallel)
+cpus     = XtrabackupBackupFixedOverhead + parallel × XtrabackupBackupCPUPerThread
+```
+
+**Memory formula:**
+```
+memoryMB = XtrabackupBackupMemoryBaseMB + parallel × XtrabackupBackupMemoryPerThreadMB
+```
+
+The parallel thread count is derived from MySQL CPU divided by 2 — using half the available MySQL cores avoids saturating the host while the database is live. It is capped at 8 threads; beyond that, I/O saturation provides no further benefit.
+
+### prepare phase (`--prepare`)
+
+Applies the captured redo log in-memory to bring the backup to a consistent state. This phase is **memory-bound** — `--use-memory` controls the in-memory buffer for redo log replay. The larger this buffer, the fewer I/O passes are needed to apply the log.
+
+**CPU formula:**
+```
+cpus = XtrabackupPrepareFixedCPU   (constant — redo apply is single-threaded)
+```
+
+**Memory formula:**
+```
+memory = clamp(
+    innoDBRedoLogDim × redoFraction[loadID],
+    XtrabackupPrepareMemoryMinMB × 1 MiB,   (500 MB floor)
+    XtrabackupPrepareMemoryMaxMB × 1 MiB    (10 GB ceiling)
+)
+```
+
+The redo log dimension (`innoDBRedoLogDim`) is computed during MySQL parameter calculation as a function of the ideal buffer pool size, load type, and write pressure from connections. The fraction applied on top reflects the density of the active redo window:
+
+| Load type | `redoFraction` | Rationale |
+|:---|:---:|:---|
+| Mostly Reads (1) | 0.10 | Sparse redo — few dirty pages, small active window |
+| Some Writes (2) | 0.20 | Light OLTP generates moderate redo volume |
+| Equal Reads/Writes (3) | 0.35 | Mixed OLTP keeps a meaningful fraction of the log active |
+| Heavy Writes (4) | 0.50 | Dense redo — large active window, single-pass apply needs half the log in memory |
+
+The floor (500 MB) ensures small instances always get a usable `--use-memory` value. The ceiling (10 GB) prevents runaway allocation on very large heavy-write instances where 50% of the redo log would otherwise exceed practical limits.
+
+> **Note:** XtraBackup is a batch job, not a persistent sidecar. The `xtrabackup` family in the response contains only a `resources` group — there are no liveness or readiness probes.
+
+### HTTP example (backup phase):
+```bash
+curl -X POST -H "Content-Type: application/json" -d '{
+  "output": "json",
+  "dbtype": "pxc",
+  "dimension": { "id": 4 },
+  "loadtype": { "id": 3 },
+  "connections": 300,
+  "mysqlversion": { "major": 8, "minor": 4, "patch": 8 },
+  "backup": "backup"
+}' http://127.0.0.1:8080/calculator
+```
+
+**Go module example:**
+```go
+myRequest.Backup = calculator.XtrabackupBackup   // "--backup" phase sizing
+// or
+myRequest.Backup = calculator.XtrabackupPrepare  // "--prepare" phase sizing
+// or
+myRequest.Backup = calculator.XtrabackupOff      // disabled (default)
+```
+
+---
+
 ## 📤 Output Structure
 
 When `output = "json"`, the response contains three top‑level sections:
@@ -242,6 +321,7 @@ Up to four families may be present: `mysql`, `proxy`, `monitor`, and `binlogserv
 - `proxy` (HAProxy) — always present
 - `monitor` (PMM) — always present
 - `binlogserver` (PBS) — present only when `pbs != "off"`
+- `xtrabackup` — present only when `backup != "off"`
 
 **Example: MySQL `configuration_connection` group**
 ```json
@@ -832,6 +912,7 @@ All tuning knobs are defined in `calculator/constants.go`. The table below docum
 | `FamilyTypeProxy` | `"proxy"` | HAProxy sidecar — always present |
 | `FamilyTypeMonitor` | `"monitor"` | PMM monitoring sidecar — always present |
 | `FamilyTypeBinlogServer` | `"binlogserver"` | Percona Binlog Server — present only when `pbs != "off"` |
+| `FamilyTypeBackup` | `"xtrabackup"` | XtraBackup job — present only when `backup != "off"` |
 
 ### PBS storage mode constants
 
@@ -840,6 +921,14 @@ All tuning knobs are defined in `calculator/constants.go`. The table below docum
 | `PBSOff` | `"off"` | PBS disabled; its resource share is folded into MySQL |
 | `PBSOn` | `"on"` | PBS enabled with local filesystem storage |
 | `PBSS3` | `"s3"` | PBS enabled with S3-compatible object storage; adds CPU upload surcharge (×1.15) and 32 MB AWS SDK buffer overhead |
+
+### XtraBackup mode constants
+
+| Constant | Value | Description |
+|:---|:---:|:---|
+| `XtrabackupOff` | `"off"` | XtraBackup disabled; no `xtrabackup` family in the response (default) |
+| `XtrabackupBackup` | `"backup"` | Size resources for the `--backup` phase (I/O-driven parallel page copy) |
+| `XtrabackupPrepare` | `"prepare"` | Size resources for the `--prepare` phase (memory-bound redo log apply) |
 
 ### InnoDB buffer pool sizing
 
@@ -902,6 +991,30 @@ All tuning knobs are defined in `calculator/constants.go`. The table below docum
 | `HAProxyMemoryBaseMB` | `192.0` MB | Fixed memory floor: TLS session cache, master-process arena, health-check state, OS-mapped libraries. |
 | `HAProxyMemoryPerThreadMB` | `1.0` MB | Per-worker-thread arena allocation. |
 | `HAProxyMemoryPerConnMB` | `0.3` MB | Per-connection memory: OpenSSL SSL context, BIO pair buffers, HAProxy internal session state. |
+
+### XtraBackup resource formula constants
+
+#### Backup phase (`--backup`)
+
+| Constant | Value | Description |
+|:---|:---:|:---|
+| `XtrabackupBackupFixedOverhead` | `100.0` m | Baseline CPU: redo log tail thread plus process overhead. |
+| `XtrabackupBackupCPUPerThread` | `150.0` m | CPU per parallel copy thread. Threads are I/O-waiting most of the time. |
+| `XtrabackupBackupMaxParallel` | `8` | Thread cap for `--parallel`. Diminishing returns beyond 8 due to I/O saturation. |
+| `XtrabackupBackupMemoryBaseMB` | `256.0` MB | Fixed memory floor: redo log read-ahead buffer plus XtraBackup binary and OS buffers. |
+| `XtrabackupBackupMemoryPerThreadMB` | `32.0` MB | Per-thread page buffer allocation. |
+
+#### Prepare phase (`--prepare`)
+
+| Constant | Value | Description |
+|:---|:---:|:---|
+| `XtrabackupPrepareFixedCPU` | `500.0` m | Fixed CPU for redo log apply. Single-threaded; does not scale with instance size. |
+| `XtrabackupPrepareRedoFractionMostlyReads` | `0.10` | Fraction of redo log that must fit in `--use-memory` — Mostly Reads. |
+| `XtrabackupPrepareRedoFractionSomeWrites` | `0.20` | Same — Some Writes. |
+| `XtrabackupPrepareRedoFractionEqualRW` | `0.35` | Same — Equal Reads/Writes. |
+| `XtrabackupPrepareRedoFractionHeavyWrites` | `0.50` | Same — Heavy Writes. |
+| `XtrabackupPrepareMemoryMinMB` | `500.0` MB | Hard floor for `--use-memory` regardless of redo log fraction result. |
+| `XtrabackupPrepareMemoryMaxMB` | `10240.0` MB | Ceiling for `--use-memory`. Prevents runaway on very large heavy-write instances. |
 
 ### Connection and auto-scale thresholds
 
@@ -1021,7 +1134,7 @@ if memoryLeftover < 0:
 
 ### Phase 8 — Kubernetes Resources and Probes
 
-For each active family (MySQL, Proxy, Monitor, and PBS when `pbs != "off"`):
+For each active family (MySQL, Proxy, Monitor, PBS when `pbs != "off"`, and XtraBackup when `backup != "off"`):
 
 ```
 limit_memory   = allocatedMemory
@@ -1034,6 +1147,9 @@ request_cpu = limit_cpu × 0.95
 When `mysqldedicated = true`:
 - **HAProxy** CPU and memory are computed by `getHAProxyResources()` using the connection-driven formula described in the HAProxy section above, not from the dimension table ratios.
 - **PBS** CPU and memory (when `pbs != "off"`) are computed by `getBinlogServerResources()` using the write-intensity formula described in the PBS section above, not from the dimension table ratios.
+
+When `backup != "off"` (independent of `mysqldedicated`):
+- **XtraBackup** CPU and memory are computed by `getXtrabackupResources()` using the phase-specific formulas described in the XtraBackup section above. The `xtrabackup` family contains only a `resources` group — no liveness or readiness probes are generated.
 
 ### Phase 9 — MySQL Version Filtering
 
